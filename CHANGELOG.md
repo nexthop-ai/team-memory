@@ -18,6 +18,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Refreshed portal and OAuth consent styling with responsive layouts and shared branding.
 
 ### Fixed
+- OAuth sign-in: an authorization request is now bound to the browser that opened `/oauth/authorize`, by a cookie whose hash is stored with the request and checked on the consent page, on its submission, on the upstream callback and before a code is issued. Before, anyone who started a request and had a signed-in user approve its login link could collect the code from `/oauth/authorize/callback?id=…` and sign in as that user. A request also yields one code only, including after that code was redeemed or burned, and the authorize callback accepts only `GET` and is rate-limited like the other sign-in endpoints. Migration `00009` adds two columns; sign-ins in flight during the upgrade must be restarted.
 - Client attribution now falls back to the HTTP `User-Agent` (labelled "HTTP user agent") when an MCP client sends no `clientInfo`, which stateless serving otherwise loses for 2025-11-25 clients.
 - Helm ingress now routes the public homepage and welcome page assets, using an exact root route to avoid exposing operational endpoints.
 - Search now preserves the Include overridden checkbox after submitting filters.

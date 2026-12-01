@@ -9,9 +9,9 @@ SELECT count(*)::integer FROM oauth_clients;
 
 -- name: OAuthInsertAuthRequest :exec
 INSERT INTO oauth_auth_requests (id, client_id, redirect_uri, scopes, state, nonce, response_type, response_mode,
-                                 code_challenge, code_challenge_method, resource, created_at)
+                                 code_challenge, code_challenge_method, resource, created_at, browser_hash)
 VALUES (@id, @client_id, @redirect_uri, @scopes, @state, @nonce, @response_type, @response_mode,
-        @code_challenge, @code_challenge_method, @resource, @created_at);
+        @code_challenge, @code_challenge_method, @resource, @created_at, @browser_hash);
 
 -- name: OAuthCountAuthRequests :one
 SELECT count(*)::integer FROM oauth_auth_requests WHERE created_at > @since;
@@ -25,6 +25,10 @@ WHERE id = @id AND NOT done AND created_at > @since;
 
 -- name: OAuthDeleteAuthRequest :exec
 DELETE FROM oauth_auth_requests WHERE id = $1;
+
+-- name: OAuthMarkCodeIssued :execrows
+-- A request yields one code: no row is affected once it has had one.
+UPDATE oauth_auth_requests SET code_issued = true WHERE id = @id AND NOT code_issued AND created_at > @since;
 
 -- name: OAuthInsertCode :exec
 INSERT INTO oauth_codes (code_hash, request_id) VALUES ($1, $2);

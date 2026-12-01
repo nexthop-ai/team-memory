@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -659,5 +660,149 @@ func TestOAuthGroupGate(t *testing.T) {
 	}
 	if out, isErr := call(t, cs, "memory_recent", map[string]any{"scope": "acme"}); !isErr {
 		t.Fatalf("group membership granted a role: %v", out)
+	}
+}
+
+// authorizeURL registers a client and returns an authorization URL for it.
+func authorizeURL(t *testing.T, env *ssoEnv) string {
+	t.Helper()
+	reg, _ := json.Marshal(map[string]any{"client_name": "helpful tool", "redirect_uris": []string{clientRedirect},
+		"grant_types": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_method": "none"})
+	resp, err := http.Post(env.url+"/oauth/register", "application/json", bytes.NewReader(reg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var client struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&client); err != nil || client.ClientID == "" {
+		t.Fatalf("register: %d %v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+	sum := sha256.Sum256([]byte("attacker-verifier-attacker-verifier-attacker"))
+	q := url.Values{"response_type": {"code"}, "client_id": {client.ClientID}, "redirect_uri": {clientRedirect},
+		"scope": {"memory"}, "state": {"s"}, "code_challenge_method": {"S256"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}}
+	return env.url + "/oauth/authorize?" + q.Encode()
+}
+
+// attackerStart starts an authorization request the way an attacker would,
+// outside any browser, and returns the login URL the server redirects to
+// and the request's id.
+func attackerStart(t *testing.T, env *ssoEnv) (loginURL, requestID string) {
+	t.Helper()
+	resp, err := noRedirect.Get(authorizeURL(t, env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	loc, err := resp.Location()
+	if err != nil || loc.Query().Get("authRequestID") == "" {
+		t.Fatalf("authorize: %d %v", resp.StatusCode, err)
+	}
+	return env.url + loc.RequestURI(), loc.Query().Get("authRequestID")
+}
+
+var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// codeFrom polls the authorization callback for id without any cookie and
+// returns the code the server hands out, if any.
+func codeFrom(t *testing.T, env *ssoEnv, id string) string {
+	t.Helper()
+	resp, err := noRedirect.Get(env.url + "/oauth/authorize/callback?id=" + url.QueryEscape(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if loc, err := resp.Location(); err == nil {
+		return loc.Query().Get("code")
+	}
+	return ""
+}
+
+// TestAuthorizationRequestIsBoundToItsBrowser: an authorization request
+// belongs to the browser that opened /oauth/authorize. Someone who starts
+// one elsewhere cannot have a signed-in user complete it for them, and
+// knowing a request's id does not yield its code.
+func TestAuthorizationRequestIsBoundToItsBrowser(t *testing.T) {
+	env := newSSOEnv(t, nil)
+	env.waitReady(t)
+	env.idp.loginAs(map[string]any{"sub": "victim", "email": "victim@example.com", "email_verified": true})
+
+	// The attacker starts a request and sends its login link to the victim.
+	loginURL, id := attackerStart(t, env)
+	victim := newBrowser(t, clientRedirect)
+	resp, err := victim.client.Get(loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || strings.Contains(string(page), "wants to use Team Memory") {
+		t.Errorf("consent page for a request started elsewhere: %d", resp.StatusCode)
+	}
+	if code := codeFrom(t, env, id); code != "" {
+		t.Error("a request nobody completed yielded a code")
+	}
+
+	// The victim signs in to their own application. Its request id leaks
+	// (browser history, a proxy log) before the application redeems the
+	// code: it is still worth nothing without the browser's cookie.
+	code, own := signIn(t, env, victim)
+	if code == "" || own == "" {
+		t.Fatalf("the victim's own sign-in: code %t, request id %q", code != "", own)
+	}
+	if leaked := codeFrom(t, env, own); leaked != "" {
+		t.Error("a completed request handed a code to a caller without the browser's cookie")
+	}
+	// The id is read from the URL only, so a body cannot name another request.
+	resp, err = victim.client.Post(env.url+"/oauth/authorize/callback", "application/x-www-form-urlencoded", strings.NewReader("id="+own))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST to the authorize callback: %d", resp.StatusCode)
+	}
+}
+
+// signIn runs a whole sign-in in b, from /oauth/authorize, and returns the
+// code delivered to the client and the id of the authorization request.
+func signIn(t *testing.T, env *ssoEnv, b *browser) (code, requestID string) {
+	t.Helper()
+	b.client.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		if req.URL.Path == "/oauth/login" {
+			requestID = req.URL.Query().Get("authRequestID")
+		}
+		if strings.HasPrefix(req.URL.String(), clientRedirect) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	loc, _, body, err := b.run(context.Background(), authorizeURL(t, env))
+	if err != nil {
+		t.Fatalf("sign-in: %v %s", err, body)
+	}
+	return loc.Query().Get("code"), requestID
+}
+
+// TestAuthorizationRequestYieldsOneCode: the browser that completed a
+// request gets one code for it; replaying the callback gets no second one.
+func TestAuthorizationRequestYieldsOneCode(t *testing.T) {
+	env := newSSOEnv(t, nil)
+	env.waitReady(t)
+	env.idp.loginAs(map[string]any{"sub": "u", "email": "u@example.com", "email_verified": true})
+	b := newBrowser(t, clientRedirect)
+	code, id := signIn(t, env, b)
+	if code == "" {
+		t.Fatal("no code from the sign-in")
+	}
+	resp, err := b.client.Get(env.url + "/oauth/authorize/callback?id=" + url.QueryEscape(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if l, err := resp.Location(); err == nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("replayed callback: %d, redirect %v; want 400 and no redirect", resp.StatusCode, l)
 	}
 }

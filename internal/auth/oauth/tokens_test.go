@@ -305,7 +305,7 @@ func TestRefreshRotationAndReuse(t *testing.T) {
 
 func TestCreateAuthRequestRequiresPKCE(t *testing.T) {
 	s := newStore(&Config{Issuer: testIssuer}, nil, nil, newMemState(time.Now))
-	ctx := context.Background()
+	ctx := withBrowser(context.Background(), hashToken("browser"))
 	for _, method := range []string{"", "plain"} {
 		r := &oidcAuthRequest{CodeChallenge: "x", CodeChallengeMethod: method}
 		if _, err := s.CreateAuthRequest(ctx, r.req(), ""); err == nil {
@@ -463,6 +463,10 @@ func TestAuthCodeSingleUse(t *testing.T) {
 	s := newStore(&Config{Issuer: testIssuer}, nil, nil, newMemState(time.Now))
 	ctx := context.Background()
 	r := &oidcAuthRequest{CodeChallenge: "x", CodeChallengeMethod: "S256"}
+	if _, err := s.CreateAuthRequest(ctx, r.req(), ""); err == nil {
+		t.Fatal("a request without a browser binding was created")
+	}
+	ctx = withBrowser(ctx, hashToken("browser"))
 	a, err := s.CreateAuthRequest(ctx, r.req(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -470,11 +474,64 @@ func TestAuthCodeSingleUse(t *testing.T) {
 	if err := s.SaveAuthCode(ctx, a.GetID(), "code-1"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SaveAuthCode(ctx, a.GetID(), "code-2"); !errors.Is(err, errCodeIssued) {
+		t.Fatalf("second code for one request: %v", err)
+	}
 	if _, err := s.AuthRequestByCode(ctx, "code-1"); err != nil {
 		t.Fatalf("first redemption: %v", err)
 	}
 	if _, err := s.AuthRequestByCode(ctx, "code-1"); err == nil {
 		t.Fatal("code redeemed twice")
+	}
+	// A redeemed or burned code does not free the request for another.
+	if err := s.SaveAuthCode(ctx, a.GetID(), "code-3"); !errors.Is(err, errCodeIssued) {
+		t.Fatalf("code for a request whose code was consumed: %v", err)
+	}
+}
+
+// TestBrowserBindingCookie: the cookie that binds an authorization request
+// to a browser cannot be set by another host of the site over HTTPS, is
+// sent on the redirect back from the identity provider, and is kept when
+// the browser already has one.
+func TestBrowserBindingCookie(t *testing.T) {
+	bound := ""
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		bound, _ = r.Context().Value(browserKey).(string)
+	})
+	set := func(issuer string, have *http.Cookie) *http.Cookie {
+		t.Helper()
+		s := &Server{cfg: &Config{Issuer: issuer}}
+		r := httptest.NewRequest(http.MethodGet, pathAuthorize, nil)
+		if have != nil {
+			r.AddCookie(have)
+		}
+		w := httptest.NewRecorder()
+		s.bindBrowser(next).ServeHTTP(w, r)
+		cks := w.Result().Cookies()
+		if len(cks) != 1 {
+			t.Fatalf("%s: %d cookies set", issuer, len(cks))
+		}
+		if bound != hashToken(cks[0].Value) {
+			t.Fatalf("%s: the request is not bound to the cookie that was set", issuer)
+		}
+		return cks[0]
+	}
+	ck := set("https://tm.example.com", nil)
+	if ck.Name != "__Host-tm_oauth_browser" || !ck.Secure || ck.Path != "/" || ck.Domain != "" ||
+		!ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.MaxAge != int(authRequestTTL/time.Second) {
+		t.Fatalf("https cookie: %+v", ck)
+	}
+	if len(ck.Value) != base64.RawURLEncoding.EncodedLen(browserTokenBytes) {
+		t.Fatalf("token length %d", len(ck.Value))
+	}
+	if again := set("https://tm.example.com", ck); again.Value != ck.Value {
+		t.Fatal("a second sign-in replaced the browser's cookie")
+	}
+	if forged := set("https://tm.example.com", &http.Cookie{Name: ck.Name, Value: "short"}); forged.Value == "short" {
+		t.Fatal("a malformed cookie value was kept")
+	}
+	if plain := set("http://127.0.0.1:8080", nil); plain.Name != "tm_oauth_browser" || plain.Secure {
+		t.Fatalf("http cookie: %+v", plain)
 	}
 }
 

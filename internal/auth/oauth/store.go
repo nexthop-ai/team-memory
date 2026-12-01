@@ -44,6 +44,11 @@ type authRequest struct {
 	codeChallenge *oidc.CodeChallenge
 	resource      string
 	created       time.Time
+	// browser is the hash of the cookie of the browser that opened
+	// /oauth/authorize. Only that browser may take the request further.
+	browser string
+	// codeIssued is set with the request's only authorization code.
+	codeIssued bool
 
 	// Set when the upstream login completes.
 	subject  string
@@ -111,7 +116,16 @@ func newStore(cfg *Config, keys *Keyring, clients *clientRegistry, state stateSt
 
 type ctxKey int
 
-const resourceKey ctxKey = iota
+const (
+	resourceKey ctxKey = iota
+	browserKey
+)
+
+// withBrowser carries the hash of the calling browser's cookie to
+// CreateAuthRequest.
+func withBrowser(ctx context.Context, hash string) context.Context {
+	return context.WithValue(ctx, browserKey, hash)
+}
 
 func withResource(ctx context.Context, resource string) context.Context {
 	return context.WithValue(ctx, resourceKey, resource)
@@ -133,8 +147,13 @@ func (s *store) CreateAuthRequest(ctx context.Context, req *oidc.AuthRequest, _ 
 		// Our only resource; a client that omits the parameter gets it.
 		resource = s.cfg.Resource()
 	}
+	browser, _ := ctx.Value(browserKey).(string)
+	if browser == "" {
+		return nil, oidc.ErrServerError().WithDescription("authorization request without a browser binding")
+	}
 	a := &authRequest{
-		id: uuid.NewString(), clientID: req.ClientID, redirectURI: req.RedirectURI, scopes: req.Scopes,
+		browser: browser,
+		id:      uuid.NewString(), clientID: req.ClientID, redirectURI: req.RedirectURI, scopes: req.Scopes,
 		state: req.State, nonce: req.Nonce, responseType: req.ResponseType, responseMode: req.ResponseMode,
 		codeChallenge: &oidc.CodeChallenge{Challenge: req.CodeChallenge, Method: req.CodeChallengeMethod},
 		resource:      resource, created: s.now().UTC().Truncate(time.Microsecond),
