@@ -90,8 +90,8 @@ func (s *Server) consent(w http.ResponseWriter, r *http.Request) {
 	s.securityHeaders(w)
 	id := r.URL.Query().Get("authRequestID")
 	a, err := s.store.request(r.Context(), id)
-	if err != nil || a.done {
-		http.Error(w, "This sign-in request has expired. Start again from your application.", http.StatusBadRequest)
+	if err != nil || a.done || !s.sameBrowser(r, a) {
+		http.Error(w, otherBrowser, http.StatusBadRequest)
 		return
 	}
 	c, err := s.clients.get(r.Context(), a.clientID)
@@ -139,8 +139,8 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := s.store.request(r.Context(), r.PostForm.Get("authRequestID"))
-	if err != nil || a.done {
-		http.Error(w, "This sign-in request has expired. Start again from your application.", http.StatusBadRequest)
+	if err != nil || a.done || !s.sameBrowser(r, a) {
+		http.Error(w, otherBrowser, http.StatusBadRequest)
 		return
 	}
 	if r.PostForm.Get("deny") != "" {
@@ -191,8 +191,8 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := s.store.request(r.Context(), pl.authRequestID)
-	if err != nil || a.done {
-		http.Error(w, "This sign-in request has expired. Start again from your application.", http.StatusBadRequest)
+	if err != nil || a.done || !s.sameBrowser(r, a) {
+		http.Error(w, otherBrowser, http.StatusBadRequest)
 		return
 	}
 	if e := q.Get("error"); e != "" {

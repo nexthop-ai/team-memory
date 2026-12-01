@@ -82,7 +82,7 @@ func (q *Queries) OAuthDeleteAuthRequest(ctx context.Context, id uuid.UUID) erro
 }
 
 const oAuthGetAuthRequest = `-- name: OAuthGetAuthRequest :one
-SELECT id, client_id, redirect_uri, scopes, state, nonce, response_type, response_mode, code_challenge, code_challenge_method, resource, created_at, subject, idp, auth_time, done FROM oauth_auth_requests WHERE id = $1 AND created_at > $2
+SELECT id, client_id, redirect_uri, scopes, state, nonce, response_type, response_mode, code_challenge, code_challenge_method, resource, created_at, subject, idp, auth_time, done, browser_hash, code_issued FROM oauth_auth_requests WHERE id = $1 AND created_at > $2
 `
 
 type OAuthGetAuthRequestParams struct {
@@ -110,6 +110,8 @@ func (q *Queries) OAuthGetAuthRequest(ctx context.Context, arg OAuthGetAuthReque
 		&i.Idp,
 		&i.AuthTime,
 		&i.Done,
+		&i.BrowserHash,
+		&i.CodeIssued,
 	)
 	return i, err
 }
@@ -156,9 +158,9 @@ func (q *Queries) OAuthGetRefreshToken(ctx context.Context, tokenHash string) (O
 
 const oAuthInsertAuthRequest = `-- name: OAuthInsertAuthRequest :exec
 INSERT INTO oauth_auth_requests (id, client_id, redirect_uri, scopes, state, nonce, response_type, response_mode,
-                                 code_challenge, code_challenge_method, resource, created_at)
+                                 code_challenge, code_challenge_method, resource, created_at, browser_hash)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12)
+        $9, $10, $11, $12, $13)
 `
 
 type OAuthInsertAuthRequestParams struct {
@@ -174,6 +176,7 @@ type OAuthInsertAuthRequestParams struct {
 	CodeChallengeMethod string
 	Resource            string
 	CreatedAt           time.Time
+	BrowserHash         string
 }
 
 func (q *Queries) OAuthInsertAuthRequest(ctx context.Context, arg OAuthInsertAuthRequestParams) error {
@@ -190,6 +193,7 @@ func (q *Queries) OAuthInsertAuthRequest(ctx context.Context, arg OAuthInsertAut
 		arg.CodeChallengeMethod,
 		arg.Resource,
 		arg.CreatedAt,
+		arg.BrowserHash,
 	)
 	return err
 }
@@ -287,6 +291,24 @@ func (q *Queries) OAuthInsertRefreshToken(ctx context.Context, arg OAuthInsertRe
 		arg.ExpiresAt,
 	)
 	return err
+}
+
+const oAuthMarkCodeIssued = `-- name: OAuthMarkCodeIssued :execrows
+UPDATE oauth_auth_requests SET code_issued = true WHERE id = $1 AND NOT code_issued AND created_at > $2
+`
+
+type OAuthMarkCodeIssuedParams struct {
+	ID    uuid.UUID
+	Since time.Time
+}
+
+// A request yields one code: no row is affected once it has had one.
+func (q *Queries) OAuthMarkCodeIssued(ctx context.Context, arg OAuthMarkCodeIssuedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, oAuthMarkCodeIssued, arg.ID, arg.Since)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const oAuthRevokeRefreshFamily = `-- name: OAuthRevokeRefreshFamily :exec

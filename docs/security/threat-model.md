@@ -48,7 +48,7 @@ Status: stage 05 (2026-10-22). Covers the MCP service, OAuth facade, database, w
 | T16 | Prompt injection through stored memories | Untrusted-data notice first in every result and resource, plus `_meta` marker; server instructions; trust levels; agent policy; approval needed before guidance is authoritative | `TestUntrustedFraming` |
 | T17 | Denial of service: large bodies, request floods, OAuth endpoint abuse, audit amplification | Body/header limits and timeouts; per-principal and per-address rate limits; capped pending state; rate-limited failure audit | `TestRequestLimits`, `internal/ratelimit` tests |
 | T18 | SSRF through client metadata documents | Public-address-only fetcher, size and time limits, optional host allowlist | stage 03 tests |
-| T19 | Mix-up and code injection in OAuth | PKCE S256 required; RFC 8707 resource binding; RFC 9207 `iss` in authorization responses; loopback-only redirects by default; per-client consent with CSRF | stage 03 tests, `addIssuer` |
+| T19 | Mix-up and code injection in OAuth | PKCE S256 required; RFC 8707 resource binding; RFC 9207 `iss` in authorization responses; loopback-only redirects by default; per-client consent with CSRF; the authorization request is bound to the browser that started it and yields one code | stage 03 tests, `addIssuer`, `TestAuthorizationRequestIsBoundToItsBrowser`, `TestAuthorizationRequestYieldsOneCode` |
 | T20 | Stored XSS through memory content, rationale, titles, `source_uri`, scope names | Output escaping by construction (`internal/portal/render.go`); no raw HTML; link scheme allowlist; images never loaded; `default-src 'none'` CSP without scripts; `nosniff`; frame denial | `TestMarkdownNeutralizesHostileInput`, `TestPortalStoredXSS`, Playwright CSP test (browser refuses an injected inline script) |
 | T21 | CSRF on state-changing portal requests, including login CSRF | Per-session CSRF token in every form; `Origin` and `Sec-Fetch-Site` checks; `SameSite=Lax` cookie; pre-session token for sign-in forms | `TestPortalCSRF` (every POST: no token, wrong token, other origin, cross-site, another session's token) |
 | T22 | Session fixation, theft by database read, reuse after logout, stale sessions | Server-generated ids only; new id and revocation of the old at login; ids stored hashed; idle and absolute timeouts; disabled principal ends the session | `TestPortalSessions` |
@@ -77,6 +77,8 @@ Status: stage 05 (2026-10-22). Covers the MCP service, OAuth facade, database, w
     - The markdown renderer is hand-written and covers a small subset; unusual syntax renders as escaped text, never as markup.
     - Browser-level behaviour was verified in Chromium only.
 13. **No third-party review yet.** All tests here were written by the implementer.
+14. **Consent is the last barrier when remote redirect URIs are allowed.** An authorization request is bound to the browser that opened `/oauth/authorize`, so a request started elsewhere cannot be completed by a signed-in user. Someone can still send a user the whole `/oauth/authorize` URL: the user's own browser is then bound, and the code goes to the client's redirect URI. With loopback-only redirects (the default) that reaches nobody else; with `allow_remote_redirect_uris` it reaches the client's site, and the consent page naming that client is what stands in the way.
+15. **Sign-in needs cookies.** A browser or embedded webview that blocks them cannot complete an OAuth sign-in.
 
 ## Requirements carried to later stages
 

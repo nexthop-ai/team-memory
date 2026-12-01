@@ -2,6 +2,8 @@ package oauth
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -203,12 +205,12 @@ func (s *Server) Register(mux *http.ServeMux) {
 		mux.Handle(pathRegister, s.limit(http.HandlerFunc(s.clients.register)))
 	}
 	mux.Handle("GET "+pathLogin, s.limit(http.HandlerFunc(s.consent)))
+	mux.Handle(pathAuthorize+"/callback", s.limit(s.ownRequest(s.withIssuer(s.provider))))
 	mux.Handle("POST "+pathLogin, s.limit(s.withIssuer(http.HandlerFunc(s.approve))))
 	mux.Handle("GET "+pathCallback+"{provider}", s.limit(s.withIssuer(http.HandlerFunc(s.callback))))
-	mux.Handle(pathAuthorize, s.limit(s.withIssuer(s.withResource(s.provider))))
+	mux.Handle(pathAuthorize, s.limit(s.bindBrowser(s.withIssuer(s.withResource(s.provider)))))
 	mux.Handle(pathToken, s.limit(s.withResource(s.provider)))
-	// Remaining op endpoints: authorize callback, JWKS, revocation,
-	// userinfo. Introspection, end_session and device authorization are
+	// Remaining op endpoints: JWKS, revocation, userinfo. Introspection, end_session and device authorization are
 	// not advertised, and the storage refuses them.
 	mux.Handle("/oauth/", s.withIssuer(s.provider))
 }
@@ -222,6 +224,75 @@ func (s *Server) limit(next http.Handler) http.Handler {
 		if ok, wait := s.limiter.Allow(auth.ClientAddr(r.Context())); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// bindBrowser ties the authorization request that /oauth/authorize creates
+// to the calling browser. Every later step checks the cookie (sameBrowser),
+// so a request started elsewhere cannot be completed by a signed-in user,
+// and its id alone yields nothing.
+func (s *Server) bindBrowser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Kept if the browser has one, so sign-ins running side by side in
+		// one browser do not invalidate each other.
+		token := ""
+		if ck, err := r.Cookie(s.browserCookie()); err == nil && len(ck.Value) == base64.RawURLEncoding.EncodedLen(browserTokenBytes) {
+			token = ck.Value
+		} else {
+			token = randomString(browserTokenBytes)
+		}
+		ck := s.cookie(s.browserCookie(), token, "/")
+		ck.MaxAge = int(authRequestTTL / time.Second)
+		http.SetCookie(w, ck)
+		next.ServeHTTP(w, r.WithContext(withBrowser(r.Context(), hashToken(token))))
+	})
+}
+
+const browserTokenBytes = 24
+
+// browserCookie names the cookie bindBrowser sets. Over HTTPS it carries
+// the __Host- prefix, so no other host of the site can set it.
+func (s *Server) browserCookie() string {
+	if strings.HasPrefix(s.cfg.Issuer, "https://") {
+		return "__Host-tm_oauth_browser"
+	}
+	return "tm_oauth_browser"
+}
+
+// sameBrowser reports whether r comes from the browser that opened a.
+func (s *Server) sameBrowser(r *http.Request, a *authRequest) bool {
+	ck, err := r.Cookie(s.browserCookie())
+	return err == nil && a.browser != "" &&
+		subtle.ConstantTimeCompare([]byte(hashToken(ck.Value)), []byte(a.browser)) == 1
+}
+
+const otherBrowser = "This sign-in request has expired or was started in another browser. Start again from your application."
+
+// ownRequest guards the endpoint that issues the authorization code: the
+// request named by id must belong to the calling browser. An unknown id and
+// someone else's get the same answer. A request that already had its code
+// (the back button, a reload) is answered here, not as an error redirect
+// to the client.
+func (s *Server) ownRequest(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.securityHeaders(w)
+		// Browsers arrive by redirect. Refusing other methods also keeps
+		// the id out of a request body, which is not read here.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		a, err := s.store.request(r.Context(), r.URL.Query().Get("id"))
+		if err != nil || !s.sameBrowser(r, a) {
+			http.Error(w, otherBrowser, http.StatusBadRequest)
+			return
+		}
+		if a.codeIssued {
+			http.Error(w, "This sign-in has already completed. Return to your application, or start again from it.", http.StatusBadRequest)
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -48,6 +48,10 @@ type stateStore interface {
 
 var errCapacity = errors.New("capacity reached")
 
+// errCodeIssued refuses a second authorization code for one request, also
+// after the first was redeemed or burned.
+var errCodeIssued = errors.New("a code was already issued for this request")
+
 // --- in memory ---------------------------------------------------------
 
 type memState struct {
@@ -145,9 +149,14 @@ func (m *memState) deleteRequest(_ context.Context, id string) error {
 func (m *memState) saveCode(_ context.Context, codeHash, requestID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.requests[requestID]; !ok {
+	a, ok := m.requests[requestID]
+	if !ok {
 		return errNotFound
 	}
+	if a.codeIssued {
+		return errCodeIssued
+	}
+	a.codeIssued = true
 	m.codes[codeHash] = requestID
 	return nil
 }
@@ -309,7 +318,7 @@ func (p *pgState) putRequest(ctx context.Context, a *authRequest) error {
 			ID: id, ClientID: a.clientID, RedirectUri: a.redirectURI, Scopes: a.scopes, State: a.state, Nonce: a.nonce,
 			ResponseType: string(a.responseType), ResponseMode: string(a.responseMode),
 			CodeChallenge: a.codeChallenge.Challenge, CodeChallengeMethod: string(a.codeChallenge.Method),
-			Resource: a.resource, CreatedAt: a.created,
+			Resource: a.resource, CreatedAt: a.created, BrowserHash: a.browser,
 		})
 	})
 }
@@ -329,7 +338,7 @@ func (p *pgState) getRequest(ctx context.Context, id string) (*authRequest, erro
 			id: r.ID.String(), clientID: r.ClientID, redirectURI: r.RedirectUri, scopes: r.Scopes, state: r.State,
 			nonce: r.Nonce, responseType: oidc.ResponseType(r.ResponseType), responseMode: oidc.ResponseMode(r.ResponseMode),
 			codeChallenge: &oidc.CodeChallenge{Challenge: r.CodeChallenge, Method: oidc.CodeChallengeMethod(r.CodeChallengeMethod)},
-			resource:      r.Resource, created: r.CreatedAt, done: r.Done,
+			resource:      r.Resource, created: r.CreatedAt, done: r.Done, browser: r.BrowserHash, codeIssued: r.CodeIssued,
 		}
 		if r.Subject != nil {
 			out.subject = *r.Subject
@@ -374,6 +383,13 @@ func (p *pgState) saveCode(ctx context.Context, codeHash, requestID string) erro
 		return errNotFound
 	}
 	return p.tx(ctx, func(q *db.Queries) error {
+		n, err := q.OAuthMarkCodeIssued(ctx, db.OAuthMarkCodeIssuedParams{ID: rid, Since: p.now().Add(-authRequestTTL)})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errCodeIssued
+		}
 		return notFound(q.OAuthInsertCode(ctx, db.OAuthInsertCodeParams{CodeHash: codeHash, RequestID: rid}))
 	})
 }

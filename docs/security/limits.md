@@ -42,7 +42,7 @@ Limits are per process. With N replicas, the effective limit is up to N times hi
 | --- | --- | --- | --- |
 | MCP requests | principal | 20/s, burst 60 | `TEAM_MEMORY_RATE_LIMIT`, `TEAM_MEMORY_RATE_BURST` (negative rate disables) |
 | `memory_scope_create` calls | principal | 6/min, burst 10 | fixed, on top of the MCP request limit; disabled when that limit is disabled. Over the limit the tool returns `rate_limited`. |
-| `/oauth/register`, `/oauth/authorize`, `/oauth/login`, `/oauth/callback/*`, `/oauth/token` | client address | 60/min | `oauth.Options.RatePerMinute` |
+| `/oauth/register`, `/oauth/authorize`, `/oauth/authorize/callback`, `/oauth/login`, `/oauth/callback/*`, `/oauth/token` | client address | 60/min | `oauth.Options.RatePerMinute` |
 | Audit rows for rejected credentials | client address | 1/s, burst 20 | fixed; excess failures are only logged |
 | DCR clients, pending authorizations, pending upstream logins | global | 10,000 each | fixed |
 

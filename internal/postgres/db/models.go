@@ -192,6 +192,8 @@ type OauthAuthRequest struct {
 	Idp                 *string
 	AuthTime            *time.Time
 	Done                bool
+	BrowserHash         string
+	CodeIssued          bool
 }
 
 type OauthClient struct {
