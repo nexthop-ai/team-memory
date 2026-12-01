@@ -4,7 +4,7 @@
 
 Please do not open a public issue for a security problem.
 
-**Contact:** use GitHub's private vulnerability reporting on this repository (Security tab, "Report a vulnerability"), or email `tyler@lafronz.com` with "team-memory security" in the subject.
+**Contact:** use GitHub's private vulnerability reporting on this repository (Security tab, "Report a vulnerability"), or email `open-source@lafronz.com` with "team-memory security" in the subject.
 
 Include affected version or commit, reproduction steps, and impact. Do not include real credentials or other people's data.
 
